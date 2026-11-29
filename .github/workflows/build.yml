@@ -17,7 +17,7 @@ jobs:
           gradle-version: 8.9
       - name: Create project files
         run: |
-          mkdir -p app/src/main/java/com/pzj/jarvis app/src/main/assets app/src/main/res/drawable-nodpi
+          mkdir -p app/src/main/java/com/pzj/jarvis app/src/main/assets app/src/main/res/drawable-nodpi app/src/main/res/xml app/src/main/res/values
           cat > settings.gradle <<'PXGEOF'
           pluginManagement {
               repositories { google(); mavenCentral(); gradlePluginPortal() }
@@ -90,13 +90,40 @@ jobs:
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
+                  <service
+                      android:name=".JarvisAccessibilityService"
+                      android:exported="false"
+                      android:label="PXG JARVIS control"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_config" />
+                  </service>
               </application>
           </manifest>
+          PXGEOF
+          cat > app/src/main/res/xml/accessibility_config.xml <<'PXGEOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagDefault"
+              android:canRetrieveWindowContent="true"
+              android:notificationTimeout="100"
+              android:description="@string/a11y_desc" />
+          PXGEOF
+          cat > app/src/main/res/values/strings.xml <<'PXGEOF'
+          <resources>
+              <string name="a11y_desc">Lets PXG JARVIS press buttons, scroll, type, go back and open notifications in other apps when you give a voice command. It does not collect or send any data.</string>
+          </resources>
           PXGEOF
           cat > app/src/main/java/com/pzj/jarvis/MainActivity.java <<'PXGEOF'
           package com.pzj.jarvis;
 
           import android.Manifest;
+          import android.accessibilityservice.AccessibilityService;
           import android.app.Activity;
           import android.app.SearchManager;
           import android.content.Context;
@@ -110,6 +137,8 @@ jobs:
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
           import android.provider.AlarmClock;
           import android.provider.CalendarContract;
           import android.provider.ContactsContract;
@@ -127,6 +156,7 @@ jobs:
           import android.webkit.WebView;
           import android.widget.Toast;
           import java.util.ArrayList;
+          import java.util.Collections;
           import java.util.List;
           import java.util.Locale;
           import java.util.Random;
@@ -266,23 +296,110 @@ jobs:
                   }
               }
 
-              private String openApp(String name) {
-                  name = name.replace("the ", "").replace(" app", "").trim();
-                  if (name.isEmpty()) return "Which app should I open?";
+              private String norm(String s) {
+                  return s.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+              }
+
+              private int lev(String a, String b) {
+                  int[] prev = new int[b.length() + 1];
+                  int[] cur = new int[b.length() + 1];
+                  for (int j = 0; j <= b.length(); j++) prev[j] = j;
+                  for (int i = 1; i <= a.length(); i++) {
+                      cur[0] = i;
+                      for (int j = 1; j <= b.length(); j++) {
+                          int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                          cur[j] = Math.min(Math.min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+                      }
+                      int[] t = prev; prev = cur; cur = t;
+                  }
+                  return prev[b.length()];
+              }
+
+              private ResolveInfo findApp(String name, boolean fuzzy) {
+                  String n = norm(name);
+                  if (n.length() < 2) return null;
                   PackageManager pm = getPackageManager();
                   Intent main = new Intent(Intent.ACTION_MAIN);
                   main.addCategory(Intent.CATEGORY_LAUNCHER);
                   List<ResolveInfo> apps = pm.queryIntentActivities(main, 0);
-                  ResolveInfo best = null;
+                  ResolveInfo contains = null;
+                  int containsLen = Integer.MAX_VALUE;
+                  ResolveInfo close = null;
+                  int closeDist = Integer.MAX_VALUE;
                   for (ResolveInfo r : apps) {
-                      String label = r.loadLabel(pm).toString().toLowerCase(Locale.ROOT);
-                      if (label.equals(name)) { best = r; break; }
-                      if (best == null && label.contains(name)) best = r;
+                      String label = norm(r.loadLabel(pm).toString());
+                      if (label.isEmpty()) continue;
+                      if (label.equals(n)) return r;
+                      if (n.length() >= 3 && label.contains(n) && label.length() < containsLen) {
+                          contains = r;
+                          containsLen = label.length();
+                      }
+                      if (fuzzy && n.length() >= 4) {
+                          int d = lev(label, n);
+                          if (d <= Math.max(1, n.length() / 4) && d < closeDist) { close = r; closeDist = d; }
+                      }
                   }
-                  if (best == null) return "I couldn't find an app called " + name + ".";
-                  Intent launch = pm.getLaunchIntentForPackage(best.activityInfo.packageName);
-                  if (launch == null) return "I couldn't open " + name + ".";
-                  return go(launch, "Opening " + name + ".");
+                  return contains != null ? contains : close;
+              }
+
+              private String launchApp(ResolveInfo r) {
+                  PackageManager pm = getPackageManager();
+                  String label = r.loadLabel(pm).toString();
+                  Intent launch = pm.getLaunchIntentForPackage(r.activityInfo.packageName);
+                  if (launch == null) return "I couldn't open " + label + ".";
+                  return go(launch, "Opening " + label + ".");
+              }
+
+              private String openApp(String name) {
+                  name = name.replace("the ", "").replace(" app", "").trim();
+                  if (name.isEmpty()) return "Which app should I open?";
+                  ResolveInfo r = findApp(name, true);
+                  if (r != null) return launchApp(r);
+                  String n = norm(name);
+                  if (n.equals("photos") || n.equals("pictures") || n.equals("gallery") || n.equals("images"))
+                      return category(Intent.CATEGORY_APP_GALLERY, "Opening your gallery.");
+                  return "I couldn't find an app called " + name + ".";
+              }
+
+              private String listApps() {
+                  PackageManager pm = getPackageManager();
+                  Intent main = new Intent(Intent.ACTION_MAIN);
+                  main.addCategory(Intent.CATEGORY_LAUNCHER);
+                  ArrayList<String> names = new ArrayList<>();
+                  for (ResolveInfo r : pm.queryIntentActivities(main, 0)) names.add(r.loadLabel(pm).toString());
+                  Collections.sort(names, String.CASE_INSENSITIVE_ORDER);
+                  StringBuilder sb = new StringBuilder("You have " + names.size() + " apps: ");
+                  for (int i = 0; i < names.size() && i < 40; i++) sb.append(i == 0 ? "" : ", ").append(names.get(i));
+                  return sb.toString() + ".";
+              }
+
+              private String control(final String what, final String arg, String ack) {
+                  if (JarvisAccessibilityService.instance == null) {
+                      go(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), "");
+                      return "I need permission first. In the list that just opened, tap PXG JARVIS control and turn it on. Then try again.";
+                  }
+                  moveTaskToBack(true);
+                  new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                      @Override public void run() {
+                          JarvisAccessibilityService s = JarvisAccessibilityService.instance;
+                          if (s == null) return;
+                          switch (what) {
+                              case "back": s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); break;
+                              case "recents": s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS); break;
+                              case "notifications": s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS); break;
+                              case "quick": s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS); break;
+                              case "power": s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG); break;
+                              case "lock": if (Build.VERSION.SDK_INT >= 28) s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN); break;
+                              case "screenshot": if (Build.VERSION.SDK_INT >= 28) s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT); break;
+                              case "scrolldown": if (!s.scroll(true)) speak("There is nothing to scroll."); break;
+                              case "scrollup": if (!s.scroll(false)) speak("There is nothing to scroll."); break;
+                              case "tap": if (!s.clickText(arg)) speak("I couldn't find " + arg + " on the screen."); break;
+                              case "type": if (!s.typeText(arg)) speak("I couldn't find a box to type in."); break;
+                              default: break;
+                          }
+                      }
+                  }, 900);
+                  return ack;
               }
 
               private String calculate(String q) {
@@ -364,7 +481,7 @@ jobs:
                       return go(new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA), "Opening the camera.");
                   if (q.contains("record a video") || q.contains("record video") || q.contains("video camera"))
                       return go(new Intent(MediaStore.INTENT_ACTION_VIDEO_CAMERA), "Opening the video camera.");
-                  if (q.contains("gallery") || q.equals("photos") || q.equals("open photos")) return category(Intent.CATEGORY_APP_GALLERY, "Opening your gallery.");
+                  if (q.contains("gallery")) return category(Intent.CATEGORY_APP_GALLERY, "Opening your gallery.");
                   if (q.contains("contacts")) return go(new Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI), "Opening your contacts.");
 
                   if (q.startsWith("add event") || q.startsWith("create event") || q.startsWith("add calendar event") || q.startsWith("add meeting")) {
@@ -417,6 +534,32 @@ jobs:
                   if (q.contains("joke")) return JOKES[random.nextInt(JOKES.length)];
                   if (q.contains("flip a coin") || q.contains("toss a coin")) return random.nextBoolean() ? "It's heads." : "It's tails.";
                   if (q.contains("roll a dice") || q.contains("roll a die") || q.contains("roll dice")) return "You rolled a " + (random.nextInt(6) + 1) + ".";
+
+                  // ---- control other apps (needs Accessibility) ----
+                  if (q.equals("back") || q.equals("go back") || q.equals("press back")) return control("back", "", "Going back.");
+                  if (q.contains("recent apps") || q.equals("recents") || q.contains("show recents")) return control("recents", "", "Showing recent apps.");
+                  if (q.contains("notifications")) return control("notifications", "", "Opening notifications.");
+                  if (q.contains("quick settings")) return control("quick", "", "Opening quick settings.");
+                  if (q.contains("power menu")) return control("power", "", "Opening the power menu.");
+                  if (q.contains("lock screen") || q.contains("lock the phone") || q.equals("lock phone")) {
+                      if (Build.VERSION.SDK_INT < 28) return "Locking the screen needs Android 9 or newer.";
+                      return control("lock", "", "Locking the screen.");
+                  }
+                  if (q.contains("screenshot")) {
+                      if (Build.VERSION.SDK_INT < 28) return "Screenshots by voice need Android 9 or newer.";
+                      return control("screenshot", "", "Taking a screenshot.");
+                  }
+                  if (q.equals("scroll down")) return control("scrolldown", "", "Scrolling down.");
+                  if (q.equals("scroll up")) return control("scrollup", "", "Scrolling up.");
+                  if (q.startsWith("tap ") || q.startsWith("click ") || q.startsWith("press ") || q.startsWith("select ")) {
+                      String target = q.replaceFirst("^(tap|click|press|select)\\s+(on\\s+)?", "").trim();
+                      return control("tap", target, "Tapping " + target + ".");
+                  }
+                  if (q.startsWith("type ") || q.startsWith("write ")) {
+                      String content = q.replaceFirst("^(type|write)\\s+", "");
+                      return control("type", content, "Typing.");
+                  }
+                  if (q.contains("what apps") || q.contains("list apps") || q.contains("list my apps") || q.contains("my apps")) return listApps();
 
                   if (q.contains("timer")) {
                       Matcher m = Pattern.compile("(\\d+)\\s*(second|minute|hour)").matcher(q);
@@ -494,7 +637,9 @@ jobs:
                       return webSearch(q.replaceFirst("^(search for|search|google|look up)\\s+", ""));
                   }
 
-                  if (q.contains("help") || q.contains("what can you do") || q.contains("commands")) return "I can open any app, message on WhatsApp, send email, set alarms and timers, control music, open the camera, gallery, contacts and calendar, search the web, YouTube and Spotify, navigate, call, text, change phone settings, do maths and tell jokes. Try: whatsapp 0712345678 saying hello.";
+                  if (q.contains("help") || q.contains("what can you do") || q.contains("commands")) return "I can open any app by name, and once Accessibility is on I can also go back, scroll, tap buttons by name, type text, take screenshots and open notifications. I can message on WhatsApp, control music, set alarms, search the web, navigate, call, and more. Try: open Chrome, scroll down, tap search, or what apps do I have.";
+                  ResolveInfo direct = findApp(q, false);
+                  if (direct != null) return launchApp(direct);
                   return "I heard: " + raw + ". I don't know that command yet. Say help to hear what I can do, or start with search to look it up on the web.";
               }
 
@@ -532,6 +677,88 @@ jobs:
                   if (tts != null) { tts.stop(); tts.shutdown(); }
                   if (web != null) web.destroy();
                   super.onDestroy();
+              }
+          }
+          PXGEOF
+          cat > app/src/main/java/com/pzj/jarvis/JarvisAccessibilityService.java <<'PXGEOF'
+          package com.pzj.jarvis;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
+          import java.util.ArrayDeque;
+          import java.util.List;
+
+          public class JarvisAccessibilityService extends AccessibilityService {
+              public static volatile JarvisAccessibilityService instance;
+
+              @Override protected void onServiceConnected() {
+                  super.onServiceConnected();
+                  instance = this;
+              }
+
+              @Override public boolean onUnbind(Intent intent) {
+                  instance = null;
+                  return super.onUnbind(intent);
+              }
+
+              @Override public void onAccessibilityEvent(AccessibilityEvent event) {}
+
+              @Override public void onInterrupt() {}
+
+              public boolean clickText(String text) {
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root == null) return false;
+                  List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByText(text);
+                  if (nodes == null) return false;
+                  for (AccessibilityNodeInfo n : nodes) {
+                      AccessibilityNodeInfo c = n;
+                      while (c != null && !c.isClickable()) c = c.getParent();
+                      if (c != null && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                  }
+                  return false;
+              }
+
+              public boolean scroll(boolean forward) {
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root == null) return false;
+                  ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+                  queue.add(root);
+                  while (!queue.isEmpty()) {
+                      AccessibilityNodeInfo n = queue.poll();
+                      if (n.isScrollable()) {
+                          return n.performAction(forward ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+                      }
+                      for (int i = 0; i < n.getChildCount(); i++) {
+                          AccessibilityNodeInfo child = n.getChild(i);
+                          if (child != null) queue.add(child);
+                      }
+                  }
+                  return false;
+              }
+
+              public boolean typeText(String text) {
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root == null) return false;
+                  AccessibilityNodeInfo target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                  if (target == null) {
+                      ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+                      queue.add(root);
+                      while (!queue.isEmpty() && target == null) {
+                          AccessibilityNodeInfo n = queue.poll();
+                          if (n.isEditable()) { target = n; break; }
+                          for (int i = 0; i < n.getChildCount(); i++) {
+                              AccessibilityNodeInfo child = n.getChild(i);
+                              if (child != null) queue.add(child);
+                          }
+                      }
+                  }
+                  if (target == null) return false;
+                  Bundle args = new Bundle();
+                  args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+                  return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
               }
           }
           PXGEOF
