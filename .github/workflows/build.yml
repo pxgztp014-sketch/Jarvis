@@ -5,6 +5,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/setup-java@v4
         with:
@@ -62,9 +64,15 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'PXGEOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.FLASHLIGHT" />
+              <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
               <uses-feature android:name="android.hardware.microphone" android:required="false" />
               <queries>
                   <intent><action android:name="android.speech.RecognitionService" /></intent>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
               </queries>
               <application
                   android:allowBackup="true"
@@ -88,11 +96,20 @@ jobs:
 
           import android.Manifest;
           import android.app.Activity;
+          import android.app.SearchManager;
+          import android.content.Context;
           import android.content.Intent;
           import android.content.IntentFilter;
           import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.hardware.camera2.CameraCharacteristics;
+          import android.hardware.camera2.CameraManager;
+          import android.media.AudioManager;
+          import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
+          import android.provider.AlarmClock;
+          import android.provider.Settings;
           import android.speech.RecognitionListener;
           import android.speech.RecognizerIntent;
           import android.speech.SpeechRecognizer;
@@ -104,7 +121,11 @@ jobs:
           import android.webkit.WebView;
           import android.widget.Toast;
           import java.util.ArrayList;
+          import java.util.List;
           import java.util.Locale;
+          import java.util.Random;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
 
           public class MainActivity extends Activity implements TextToSpeech.OnInitListener {
               private WebView web;
@@ -193,27 +214,188 @@ jobs:
                   recognizer.startListening(intent);
               }
 
-              private String replyFor(String raw) {
-                  String q = raw.toLowerCase(Locale.ROOT).trim();
-                  if (q.contains("hello") || q.contains("hi jarvis") || q.equals("hi")) return "Hello. PXG JARVIS is online and ready.";
-                  if (q.contains("your name") || q.contains("who are you")) return "I am PXG JARVIS, your personal assistant.";
-                  if (q.contains("time")) return "The current time is " + new java.text.SimpleDateFormat("h:mm a", Locale.getDefault()).format(new java.util.Date()) + ".";
-                  if (q.contains("date") || q.contains("day is it")) return "Today is " + new java.text.SimpleDateFormat("EEEE, d MMMM yyyy", Locale.getDefault()).format(new java.util.Date()) + ".";
-                  if (q.contains("thank")) return "You're welcome. I'm here to help.";
-                  if (q.contains("how are you")) return "All systems are ready. How can I help you?";
-                  if (q.contains("open settings")) {
-                      Intent i = new Intent(android.provider.Settings.ACTION_SETTINGS);
+              private boolean torchOn = false;
+              private final Random random = new Random();
+              private static final String[] JOKES = {
+                  "Why do programmers prefer dark mode? Because light attracts bugs.",
+                  "I would tell you a UDP joke, but you might not get it.",
+                  "Why did the phone go to the doctor? It had a virus.",
+                  "There are only ten kinds of people: those who understand binary and those who don't."
+              };
+
+              private String go(Intent i, String ok) {
+                  try {
                       i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                       startActivity(i);
-                      return "Opening Android settings.";
+                      return ok;
+                  } catch (Exception e) {
+                      return "Sorry, I couldn't do that on this phone.";
                   }
+              }
+
+              private String torch(boolean on) {
+                  try {
+                      CameraManager cm = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+                      for (String id : cm.getCameraIdList()) {
+                          Boolean flash = cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                          if (flash != null && flash) {
+                              cm.setTorchMode(id, on);
+                              torchOn = on;
+                              return on ? "Flashlight on." : "Flashlight off.";
+                          }
+                      }
+                      return "This phone has no flashlight.";
+                  } catch (Exception e) {
+                      return "I couldn't control the flashlight.";
+                  }
+              }
+
+              private String volume(int direction, String ok) {
+                  try {
+                      AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                      am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI);
+                      return ok;
+                  } catch (Exception e) {
+                      return "I couldn't change the volume.";
+                  }
+              }
+
+              private String openApp(String name) {
+                  name = name.replace("the ", "").replace(" app", "").trim();
+                  if (name.isEmpty()) return "Which app should I open?";
+                  PackageManager pm = getPackageManager();
+                  Intent main = new Intent(Intent.ACTION_MAIN);
+                  main.addCategory(Intent.CATEGORY_LAUNCHER);
+                  List<ResolveInfo> apps = pm.queryIntentActivities(main, 0);
+                  ResolveInfo best = null;
+                  for (ResolveInfo r : apps) {
+                      String label = r.loadLabel(pm).toString().toLowerCase(Locale.ROOT);
+                      if (label.equals(name)) { best = r; break; }
+                      if (best == null && label.contains(name)) best = r;
+                  }
+                  if (best == null) return "I couldn't find an app called " + name + ".";
+                  Intent launch = pm.getLaunchIntentForPackage(best.activityInfo.packageName);
+                  if (launch == null) return "I couldn't open " + name + ".";
+                  return go(launch, "Opening " + name + ".");
+              }
+
+              private String calculate(String q) {
+                  Matcher m = Pattern.compile("(-?\\d+(?:\\.\\d+)?)\\s*(plus|\\+|minus|-|times|multiplied by|x|\\*|divided by|over|/)\\s*(-?\\d+(?:\\.\\d+)?)").matcher(q);
+                  if (!m.find()) return null;
+                  double a = Double.parseDouble(m.group(1));
+                  double b = Double.parseDouble(m.group(3));
+                  String op = m.group(2);
+                  double r;
+                  if (op.equals("plus") || op.equals("+")) r = a + b;
+                  else if (op.equals("minus") || op.equals("-")) r = a - b;
+                  else if (op.equals("times") || op.equals("multiplied by") || op.equals("x") || op.equals("*")) r = a * b;
+                  else {
+                      if (b == 0) return "I can't divide by zero.";
+                      r = a / b;
+                  }
+                  String shown = (r == Math.floor(r) && Math.abs(r) < 1e12) ? String.valueOf((long) r) : String.format(Locale.US, "%.2f", r);
+                  return "The answer is " + shown + ".";
+              }
+
+              private String webSearch(String query) {
+                  Intent i = new Intent(Intent.ACTION_WEB_SEARCH);
+                  i.putExtra(SearchManager.QUERY, query);
+                  return go(i, "Searching for " + query + ".");
+              }
+
+              private String replyFor(String raw) {
+                  String q = raw.toLowerCase(Locale.ROOT).trim();
+
+                  boolean notMath = q.startsWith("call ") || q.startsWith("dial ") || q.startsWith("phone ") || q.startsWith("text ") || q.contains("alarm") || q.contains("timer");
+                  String math = notMath ? null : calculate(q);
+                  if (math != null) return math;
+
+                  if (q.contains("hello") || q.contains("hi jarvis") || q.equals("hi") || q.contains("hey jarvis")) return "Hello. PXG JARVIS is online and ready.";
+                  if (q.contains("your name") || q.contains("who are you")) return "I am PXG JARVIS, your personal assistant.";
+                  if (q.contains("thank")) return "You're welcome. I'm here to help.";
+                  if (q.contains("how are you")) return "All systems are ready. How can I help you?";
+                  if (q.contains("joke")) return JOKES[random.nextInt(JOKES.length)];
+                  if (q.contains("flip a coin") || q.contains("toss a coin")) return random.nextBoolean() ? "It's heads." : "It's tails.";
+                  if (q.contains("roll a dice") || q.contains("roll a die") || q.contains("roll dice")) return "You rolled a " + (random.nextInt(6) + 1) + ".";
+
+                  if (q.contains("timer")) {
+                      Matcher m = Pattern.compile("(\\d+)\\s*(second|minute|hour)").matcher(q);
+                      if (m.find()) {
+                          int n = Integer.parseInt(m.group(1));
+                          int secs = m.group(2).equals("hour") ? n * 3600 : m.group(2).equals("minute") ? n * 60 : n;
+                          Intent i = new Intent(AlarmClock.ACTION_SET_TIMER);
+                          i.putExtra(AlarmClock.EXTRA_LENGTH, secs);
+                          i.putExtra(AlarmClock.EXTRA_SKIP_UI, true);
+                          return go(i, "Timer set for " + n + " " + m.group(2) + (n == 1 ? "." : "s."));
+                      }
+                      return "Say, for example, set a timer for 5 minutes.";
+                  }
+                  if (q.contains("alarm")) {
+                      Matcher m = Pattern.compile("(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?").matcher(q.replace(".", ""));
+                      if (q.contains("set") && m.find()) {
+                          int h = Integer.parseInt(m.group(1));
+                          int min = m.group(2) == null ? 0 : Integer.parseInt(m.group(2));
+                          String ap = m.group(3);
+                          if (ap != null) h = (h % 12) + (ap.equals("pm") ? 12 : 0);
+                          if (h > 23 || min > 59) return "That time doesn't look right. Try again.";
+                          Intent i = new Intent(AlarmClock.ACTION_SET_ALARM);
+                          i.putExtra(AlarmClock.EXTRA_HOUR, h);
+                          i.putExtra(AlarmClock.EXTRA_MINUTES, min);
+                          return go(i, "Setting an alarm for " + String.format(Locale.US, "%d:%02d", h, min) + ".");
+                      }
+                      return go(new Intent(AlarmClock.ACTION_SHOW_ALARMS), "Opening your alarms.");
+                  }
+
+                  if (q.contains("time")) return "The current time is " + new java.text.SimpleDateFormat("h:mm a", Locale.getDefault()).format(new java.util.Date()) + ".";
+                  if (q.contains("date") || q.contains("day is it") || q.contains("what day")) return "Today is " + new java.text.SimpleDateFormat("EEEE, d MMMM yyyy", Locale.getDefault()).format(new java.util.Date()) + ".";
+
                   if (q.contains("battery")) {
                       Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
                       int level = battery == null ? -1 : battery.getIntExtra("level", -1);
                       return level >= 0 ? "Your battery is at " + level + " percent." : "I cannot read the battery level.";
                   }
-                  if (q.contains("help") || q.contains("what can you do")) return "I can tell you the time and date, check battery level, open Android settings, answer simple greetings, and speak responses. More skills can be added.";
-                  return "I heard: " + raw + ". I am currently running in offline basic-assistant mode. More commands can be added to my skills.";
+
+                  if (q.contains("flashlight") || q.contains("torch")) {
+                      boolean off = q.contains(" off") || q.contains("turn off") || q.contains("switch off");
+                      return torch(off ? false : (q.contains(" on") || q.contains("turn on") || q.contains("switch on") ? true : !torchOn));
+                  }
+                  if (q.contains("volume up") || q.contains("louder") || q.contains("increase volume")) return volume(AudioManager.ADJUST_RAISE, "Volume up.");
+                  if (q.contains("volume down") || q.contains("quieter") || q.contains("lower the volume") || q.contains("decrease volume")) return volume(AudioManager.ADJUST_LOWER, "Volume down.");
+                  if (q.equals("mute") || q.contains("mute the") || q.contains("mute volume") || q.contains("silence the phone")) return volume(AudioManager.ADJUST_MUTE, "Muted.");
+
+                  if (q.contains("wifi") || q.contains("wi-fi")) return go(new Intent(Settings.ACTION_WIFI_SETTINGS), "Opening Wi-Fi settings.");
+                  if (q.contains("bluetooth")) return go(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS), "Opening Bluetooth settings.");
+                  if (q.contains("open settings") || q.equals("settings")) return go(new Intent(Settings.ACTION_SETTINGS), "Opening Android settings.");
+
+                  if (q.startsWith("call ") || q.startsWith("dial ") || q.startsWith("phone ")) {
+                      String digits = q.replaceAll("[^0-9+]", "");
+                      if (digits.length() >= 3) return go(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(digits))), "Opening the dialer with " + digits + ".");
+                      return go(new Intent(Intent.ACTION_DIAL), "Opening the dialer. Say call, then a phone number.");
+                  }
+                  if (q.startsWith("text ") || q.startsWith("send a message") || q.startsWith("send sms") || q.equals("sms")) {
+                      String digits = q.replaceAll("[^0-9+]", "");
+                      return go(new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(digits))), "Opening messages.");
+                  }
+
+                  if (q.startsWith("navigate to ") || q.startsWith("directions to ") || q.startsWith("take me to ") || q.startsWith("where is ")) {
+                      String place = q.replaceFirst("^(navigate to|directions to|take me to|where is)\\s+", "");
+                      return go(new Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(place))), "Showing " + place + " on the map.");
+                  }
+                  if (q.startsWith("play ")) {
+                      String what = q.substring(5).trim();
+                      return go(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(what))), "Searching YouTube for " + what + ".");
+                  }
+
+                  if (q.startsWith("open ") || q.startsWith("launch ") || q.startsWith("start ")) {
+                      return openApp(q.replaceFirst("^(open|launch|start)\\s+", ""));
+                  }
+
+                  if (q.startsWith("search ") || q.startsWith("google ") || q.startsWith("look up ") || q.startsWith("who is ") || q.startsWith("what is ") || q.startsWith("what are ") || q.startsWith("weather")) {
+                      return webSearch(q.replaceFirst("^(search for|search|google|look up)\\s+", ""));
+                  }
+
+                  if (q.contains("help") || q.contains("what can you do") || q.contains("commands")) return "Try: open YouTube, call 0712345678, set an alarm for 7:30 am, set a timer for 5 minutes, flashlight on, volume up, what is 12 times 5, navigate to Nairobi, play music, search for anything, battery, time, date, Wi-Fi, Bluetooth, or tell me a joke.";
+                  return "I heard: " + raw + ". I don't know that command yet. Say help to hear what I can do, or start with search to look it up on the web.";
               }
 
               private void handleCommand(String command) {
@@ -310,3 +492,9 @@ jobs:
         with:
           name: PXG-JARVIS-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish APK to Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: PXG JARVIS APK ${{ github.run_number }}
+          files: app/build/outputs/apk/debug/app-debug.apk
