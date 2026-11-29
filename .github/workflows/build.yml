@@ -111,12 +111,16 @@ jobs:
           import android.os.Build;
           import android.os.Bundle;
           import android.provider.AlarmClock;
+          import android.provider.CalendarContract;
+          import android.provider.ContactsContract;
+          import android.provider.MediaStore;
           import android.provider.Settings;
           import android.speech.RecognitionListener;
           import android.speech.RecognizerIntent;
           import android.speech.SpeechRecognizer;
           import android.speech.tts.TextToSpeech;
           import android.speech.tts.Voice;
+          import android.view.KeyEvent;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebChromeClient;
           import android.webkit.WebSettings;
@@ -305,12 +309,106 @@ jobs:
                   return go(i, "Searching for " + query + ".");
               }
 
+              private static final String COUNTRY_CODE = "254";
+
+              private String normalizePhone(String raw) {
+                  String d = raw.replaceAll("[^0-9]", "");
+                  if (d.startsWith("0")) d = COUNTRY_CODE + d.substring(1);
+                  return d;
+              }
+
+              private void mediaKey(int code) {
+                  AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                  am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+                  am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+              }
+
+              private String category(String cat, String ok) {
+                  Intent i = new Intent(Intent.ACTION_MAIN);
+                  i.addCategory(cat);
+                  return go(i, ok);
+              }
+
               private String replyFor(String raw) {
                   String q = raw.toLowerCase(Locale.ROOT).trim();
 
-                  boolean notMath = q.startsWith("call ") || q.startsWith("dial ") || q.startsWith("phone ") || q.startsWith("text ") || q.contains("alarm") || q.contains("timer");
+                  boolean notMath = q.startsWith("call ") || q.startsWith("dial ") || q.startsWith("phone ") || q.startsWith("text ") || q.contains("alarm") || q.contains("timer") || q.contains("whatsapp") || q.contains("email") || q.contains("event");
                   String math = notMath ? null : calculate(q);
                   if (math != null) return math;
+
+                  // ---- app control ----
+                  if (q.contains("whatsapp") && !q.startsWith("open ")) {
+                      Matcher m = Pattern.compile("(\\+?\\d[\\d ]{6,16}\\d)").matcher(q);
+                      if (m.find()) {
+                          String num = normalizePhone(m.group(1));
+                          String rest = q.substring(m.end()).trim().replaceFirst("^(saying|say|message|that|with message|text)\\s+", "");
+                          String url = "https://wa.me/" + num + (rest.isEmpty() ? "" : "?text=" + Uri.encode(rest));
+                          return go(new Intent(Intent.ACTION_VIEW, Uri.parse(url)), "Opening WhatsApp chat with " + num + ".");
+                      }
+                      return openApp("whatsapp");
+                  }
+                  if (q.startsWith("email ") || q.startsWith("send email") || q.startsWith("send an email") || q.contains("compose email")) {
+                      Matcher m = Pattern.compile("(saying|say|message|that)\\s+(.*)").matcher(q);
+                      Intent i = new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:"));
+                      if (m.find()) i.putExtra(Intent.EXTRA_TEXT, m.group(2));
+                      return go(i, "Opening a new email.");
+                  }
+                  if (q.startsWith("go to ") || q.startsWith("visit ") || q.startsWith("open website ")) {
+                      String site = q.replaceFirst("^(go to|visit|open website)\\s+", "").replace(" dot ", ".").replace(" ", "");
+                      if (!site.contains(".")) site = site + ".com";
+                      return go(new Intent(Intent.ACTION_VIEW, Uri.parse("https://" + site)), "Opening " + site + ".");
+                  }
+                  if (q.equals("go home") || q.equals("home screen") || q.equals("home")) return category(Intent.CATEGORY_HOME, "Going home.");
+
+                  if (q.contains("take a photo") || q.contains("take a picture") || q.contains("selfie") || q.equals("open camera") || q.equals("camera"))
+                      return go(new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA), "Opening the camera.");
+                  if (q.contains("record a video") || q.contains("record video") || q.contains("video camera"))
+                      return go(new Intent(MediaStore.INTENT_ACTION_VIDEO_CAMERA), "Opening the video camera.");
+                  if (q.contains("gallery") || q.equals("photos") || q.equals("open photos")) return category(Intent.CATEGORY_APP_GALLERY, "Opening your gallery.");
+                  if (q.contains("contacts")) return go(new Intent(Intent.ACTION_VIEW, ContactsContract.Contacts.CONTENT_URI), "Opening your contacts.");
+
+                  if (q.startsWith("add event") || q.startsWith("create event") || q.startsWith("add calendar event") || q.startsWith("add meeting")) {
+                      String title = q.replaceFirst("^(add|create)( a)?( calendar)? (event|meeting)\\s*", "");
+                      Intent i = new Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI);
+                      i.putExtra(CalendarContract.Events.TITLE, title);
+                      return go(i, "Creating a calendar event.");
+                  }
+                  if (q.contains("calendar")) return category(Intent.CATEGORY_APP_CALENDAR, "Opening your calendar.");
+
+                  if (q.equals("pause") || q.contains("pause music") || q.contains("pause the music") || q.contains("pause video")) { mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE); return "Paused."; }
+                  if (q.contains("stop music") || q.contains("stop the music")) { mediaKey(KeyEvent.KEYCODE_MEDIA_STOP); return "Stopped."; }
+                  if (q.contains("next song") || q.contains("next track") || q.contains("skip song") || q.equals("next") || q.equals("skip")) { mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT); return "Next track."; }
+                  if (q.contains("previous song") || q.contains("previous track") || q.contains("last song") || q.equals("previous")) { mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS); return "Previous track."; }
+                  if (q.equals("play") || q.equals("play music") || q.equals("play the music") || q.equals("resume") || q.contains("resume music")) { mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY); return "Playing."; }
+
+                  if (q.startsWith("spotify")) {
+                      String sq = q.substring(7).trim();
+                      if (sq.isEmpty()) return openApp("spotify");
+                      return go(new Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(sq))), "Searching Spotify for " + sq + ".");
+                  }
+                  if (q.startsWith("youtube ")) {
+                      String yq = q.substring(8).replaceFirst("^(search for|search)\\s+", "").trim();
+                      return go(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(yq))), "Searching YouTube for " + yq + ".");
+                  }
+                  if (q.startsWith("install ") || q.startsWith("download app ") || q.startsWith("find app ")) {
+                      String app = q.replaceFirst("^(install|download app|find app)\\s+", "");
+                      return go(new Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=" + Uri.encode(app))), "Searching the Play Store for " + app + ".");
+                  }
+                  if (q.startsWith("find nearest ") || q.startsWith("nearby ") || q.contains("near me")) {
+                      String what = q.replaceFirst("^(find nearest|nearby)\\s+", "").replace("near me", "").trim();
+                      return go(new Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(what))), "Looking for " + what + " nearby.");
+                  }
+
+                  if (q.contains("display settings") || q.contains("brightness")) return go(new Intent(Settings.ACTION_DISPLAY_SETTINGS), "Opening display settings.");
+                  if (q.contains("sound settings")) return go(new Intent(Settings.ACTION_SOUND_SETTINGS), "Opening sound settings.");
+                  if (q.contains("location settings") || q.contains("gps")) return go(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS), "Opening location settings.");
+                  if (q.contains("airplane") || q.contains("flight mode")) return go(new Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS), "Opening airplane mode settings.");
+                  if (q.contains("mobile data") || q.contains("network settings")) return go(new Intent(Settings.ACTION_WIRELESS_SETTINGS), "Opening network settings.");
+                  if (q.contains("battery saver") || q.contains("power saving")) return go(new Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS), "Opening battery saver.");
+                  if (q.contains("storage")) return go(new Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS), "Opening storage settings.");
+                  if (q.contains("app settings") || q.contains("manage apps")) return go(new Intent(Settings.ACTION_APPLICATION_SETTINGS), "Opening app settings.");
+                  if (q.contains("accessibility")) return go(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), "Opening accessibility settings.");
+
 
                   if (q.contains("hello") || q.contains("hi jarvis") || q.equals("hi") || q.contains("hey jarvis")) return "Hello. PXG JARVIS is online and ready.";
                   if (q.contains("your name") || q.contains("who are you")) return "I am PXG JARVIS, your personal assistant.";
@@ -396,7 +494,7 @@ jobs:
                       return webSearch(q.replaceFirst("^(search for|search|google|look up)\\s+", ""));
                   }
 
-                  if (q.contains("help") || q.contains("what can you do") || q.contains("commands")) return "Try: open YouTube, call 0712345678, set an alarm for 7:30 am, set a timer for 5 minutes, flashlight on, volume up, what is 12 times 5, navigate to Nairobi, play music, search for anything, battery, time, date, Wi-Fi, Bluetooth, or tell me a joke.";
+                  if (q.contains("help") || q.contains("what can you do") || q.contains("commands")) return "I can open any app, message on WhatsApp, send email, set alarms and timers, control music, open the camera, gallery, contacts and calendar, search the web, YouTube and Spotify, navigate, call, text, change phone settings, do maths and tell jokes. Try: whatsapp 0712345678 saying hello.";
                   return "I heard: " + raw + ". I don't know that command yet. Say help to hear what I can do, or start with search to look it up on the web.";
               }
 
