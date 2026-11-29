@@ -1,0 +1,312 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Create project files
+        run: |
+          mkdir -p app/src/main/java/com/pzj/jarvis app/src/main/assets
+          cat > settings.gradle <<'PXGEOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "PXG-JARVIS"
+          include(":app")
+          PXGEOF
+          cat > build.gradle <<'PXGEOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          PXGEOF
+          cat > gradle.properties <<'PXGEOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          PXGEOF
+          cat > app/build.gradle <<'PXGEOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.pzj.jarvis'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.pzj.jarvis'
+                  minSdk 23
+                  targetSdk 35
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          PXGEOF
+          cat > app/src/main/AndroidManifest.xml <<'PXGEOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-feature android:name="android.hardware.microphone" android:required="false" />
+              <queries>
+                  <intent><action android:name="android.speech.RecognitionService" /></intent>
+              </queries>
+              <application
+                  android:allowBackup="true"
+                  android:label="PXG JARVIS"
+                  android:theme="@android:style/Theme.Material.NoActionBar"
+                  android:usesCleartextTraffic="false">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="portrait">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          PXGEOF
+          cat > app/src/main/java/com/pzj/jarvis/MainActivity.java <<'PXGEOF'
+          package com.pzj.jarvis;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.content.pm.PackageManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.speech.RecognitionListener;
+          import android.speech.RecognizerIntent;
+          import android.speech.SpeechRecognizer;
+          import android.speech.tts.TextToSpeech;
+          import android.speech.tts.Voice;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.widget.Toast;
+          import java.util.ArrayList;
+          import java.util.Locale;
+
+          public class MainActivity extends Activity implements TextToSpeech.OnInitListener {
+              private WebView web;
+              private TextToSpeech tts;
+              private SpeechRecognizer recognizer;
+              private static final int REQUEST_AUDIO = 71;
+              private boolean femaleVoice = true;
+
+              @Override public void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  tts = new TextToSpeech(this, this);
+                  web = new WebView(this);
+                  web.setBackgroundColor(0xFF050B18);
+                  WebSettings settings = web.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setAllowFileAccess(false);
+                  web.setWebChromeClient(new WebChromeClient());
+                  web.addJavascriptInterface(new JarvisBridge(), "Jarvis");
+                  setContentView(web);
+                  web.loadUrl("file:///android_asset/index.html");
+                  if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_AUDIO);
+                  }
+              }
+
+              @Override public void onInit(int status) {
+                  if (status == TextToSpeech.SUCCESS && tts != null) {
+                      tts.setLanguage(Locale.US);
+                      chooseVoice();
+                  }
+              }
+
+              private void chooseVoice() {
+                  if (tts == null) return;
+                  try {
+                      for (Voice voice : tts.getVoices()) {
+                          String n = voice.getName().toLowerCase(Locale.ROOT);
+                          boolean isFemale = n.contains("female");
+                          boolean isMale = n.contains("male") && !isFemale;
+                          if (voice.getLocale().equals(Locale.US) && !voice.isNetworkConnectionRequired()
+                                  && (femaleVoice ? isFemale : isMale)) {
+                              tts.setVoice(voice);
+                              return;
+                          }
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              private void speak(String text) {
+                  if (tts != null) {
+                      tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pxg_reply");
+                  }
+              }
+
+              private void listen() {
+                  if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                      sendToPage("JARVIS: Speech recognition is not available on this device.");
+                      return;
+                  }
+                  if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_AUDIO);
+                      sendToPage("JARVIS: Please allow microphone access, then tap the microphone again.");
+                      return;
+                  }
+                  if (recognizer != null) recognizer.destroy();
+                  recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+                  recognizer.setRecognitionListener(new RecognitionListener() {
+                      @Override public void onReadyForSpeech(Bundle params) { sendToPage("Listening…"); }
+                      @Override public void onBeginningOfSpeech() {}
+                      @Override public void onRmsChanged(float rmsdB) {}
+                      @Override public void onBufferReceived(byte[] buffer) {}
+                      @Override public void onEndOfSpeech() {}
+                      @Override public void onError(int error) { sendToPage("JARVIS: I didn't catch that. Tap the microphone and try again."); }
+                      @Override public void onResults(Bundle results) {
+                          ArrayList<String> matches = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                          if (matches != null && !matches.isEmpty()) handleCommand(matches.get(0));
+                      }
+                      @Override public void onPartialResults(Bundle partialResults) {}
+                      @Override public void onEvent(int eventType, Bundle params) {}
+                  });
+                  Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                  intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                  intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault());
+                  intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+                  recognizer.startListening(intent);
+              }
+
+              private String replyFor(String raw) {
+                  String q = raw.toLowerCase(Locale.ROOT).trim();
+                  if (q.contains("hello") || q.contains("hi jarvis") || q.equals("hi")) return "Hello. PXG JARVIS is online and ready.";
+                  if (q.contains("your name") || q.contains("who are you")) return "I am PXG JARVIS, your personal assistant.";
+                  if (q.contains("time")) return "The current time is " + new java.text.SimpleDateFormat("h:mm a", Locale.getDefault()).format(new java.util.Date()) + ".";
+                  if (q.contains("date") || q.contains("day is it")) return "Today is " + new java.text.SimpleDateFormat("EEEE, d MMMM yyyy", Locale.getDefault()).format(new java.util.Date()) + ".";
+                  if (q.contains("thank")) return "You're welcome. I'm here to help.";
+                  if (q.contains("how are you")) return "All systems are ready. How can I help you?";
+                  if (q.contains("open settings")) {
+                      Intent i = new Intent(android.provider.Settings.ACTION_SETTINGS);
+                      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      startActivity(i);
+                      return "Opening Android settings.";
+                  }
+                  if (q.contains("battery")) {
+                      Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                      int level = battery == null ? -1 : battery.getIntExtra("level", -1);
+                      return level >= 0 ? "Your battery is at " + level + " percent." : "I cannot read the battery level.";
+                  }
+                  if (q.contains("help") || q.contains("what can you do")) return "I can tell you the time and date, check battery level, open Android settings, answer simple greetings, and speak responses. More skills can be added.";
+                  return "I heard: " + raw + ". I am currently running in offline basic-assistant mode. More commands can be added to my skills.";
+              }
+
+              private void handleCommand(String command) {
+                  String answer = replyFor(command);
+                  sendToPage("You: " + command);
+                  sendToPage("JARVIS: " + answer);
+                  speak(answer);
+              }
+
+              private void sendToPage(String message) {
+                  if (web != null) {
+                      String safe = message.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ");
+                      web.post(() -> web.evaluateJavascript("window.addMessage('" + safe + "')", null));
+                  }
+              }
+
+              private class JarvisBridge {
+                  @JavascriptInterface public void listen() { runOnUiThread(() -> MainActivity.this.listen()); }
+                  @JavascriptInterface public void send(String text) { runOnUiThread(() -> handleCommand(text)); }
+                  @JavascriptInterface public void speak(String text) { runOnUiThread(() -> MainActivity.this.speak(text)); }
+                  @JavascriptInterface public void setVoice(String voice) {
+                      runOnUiThread(() -> { femaleVoice = !"male".equalsIgnoreCase(voice); chooseVoice(); });
+                  }
+              }
+
+              @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+                  super.onRequestPermissionsResult(requestCode, permissions, results);
+                  if (requestCode == REQUEST_AUDIO && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED)
+                      Toast.makeText(this, "Microphone permission granted", Toast.LENGTH_SHORT).show();
+              }
+
+              @Override public void onDestroy() {
+                  if (recognizer != null) recognizer.destroy();
+                  if (tts != null) { tts.stop(); tts.shutdown(); }
+                  if (web != null) web.destroy();
+                  super.onDestroy();
+              }
+          }
+          PXGEOF
+          cat > app/src/main/assets/index.html <<'PXGEOF'
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+          <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+          <title>PXG JARVIS</title>
+          <style>
+          :root{--cyan:#48eaff;--blue:#167cff;--bg:#050b18;--muted:#8ca9c9}
+          *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% 38%,#10264b 0%,#071326 42%,#030711 100%);color:#eaf8ff;font-family:Arial,sans-serif;min-height:100vh;overflow:hidden}
+          header{height:72px;padding:18px 20px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #48eaff30;letter-spacing:3px}
+          .brand{font-weight:800;font-size:18px;color:var(--cyan);text-shadow:0 0 14px #48eaff99}.status{font-size:10px;color:#7dffcc;letter-spacing:1.5px}
+          main{height:calc(100vh - 72px);display:flex;flex-direction:column;align-items:center;padding:12px 18px 18px}
+          .core-wrap{height:42vh;min-height:230px;max-height:350px;width:100%;display:grid;place-items:center;position:relative}
+          .core{width:190px;height:190px;border-radius:50%;position:relative;display:grid;place-items:center;filter:drop-shadow(0 0 22px #16bfff88)}
+          .core:before,.core:after{content:"";position:absolute;border:1px solid #48eaffaa;border-radius:50%;inset:0;box-shadow:0 0 20px #20baff55,inset 0 0 20px #20baff33}
+          .core:before{transform:scaleX(.48) rotate(45deg);animation:spin 8s linear infinite}.core:after{transform:scaleX(.48) rotate(-45deg);animation:spin 8s linear infinite reverse}
+          .ring{position:absolute;inset:13px;border:2px solid #167cff;border-left-color:transparent;border-right-color:transparent;border-radius:50%;animation:spin 5s linear infinite}
+          .ring.two{inset:27px;border-color:#48eaff88;border-top-color:transparent;animation-duration:3s;animation-direction:reverse}
+          .orb{width:105px;height:105px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#eaffff,#42dfff 12%,#0875bd 42%,#04162e 75%);box-shadow:0 0 25px #35dfff,0 0 70px #087dff99,inset -10px -10px 25px #020b22}
+          @keyframes spin{to{transform:rotate(405deg) scaleX(.48)}}.core.listening{filter:drop-shadow(0 0 35px #00ffc8)}
+          .core.listening .orb{background:radial-gradient(circle at 35% 30%,#effffb,#70ffe3 15%,#00a88c 48%,#041d2b 80%)}
+          .tag{position:absolute;bottom:5px;color:#78cfff;font-size:10px;letter-spacing:4px}
+          .panel{width:100%;max-width:520px;flex:1;min-height:120px;background:#071629aa;border:1px solid #48eaff35;border-radius:16px;padding:13px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 0 24px #001d3b}
+          .panel-head{font-size:10px;color:#68cfff;letter-spacing:2px;margin-bottom:9px}.messages{overflow:auto;flex:1;font-size:13px;line-height:1.5;color:#cce8ff}.msg{padding:5px 0;border-bottom:1px solid #ffffff0c;overflow-wrap:anywhere}
+          .controls{width:100%;max-width:520px;display:flex;gap:10px;padding-top:13px}
+          button,select{border:1px solid #48eaff66;background:#0a2541;color:#dffaff;border-radius:12px;padding:13px 12px;font-size:12px}
+          button{flex:1;letter-spacing:1px}button.primary{background:linear-gradient(120deg,#087fc5,#1643a1);border-color:#57eaff;box-shadow:0 0 18px #168bff55}
+          .inputrow{display:flex;gap:8px;margin-top:9px}.inputrow input{min-width:0;flex:1;background:#020b18;border:1px solid #1e5277;border-radius:10px;color:white;padding:12px;outline:none}
+          .small{font-size:9px;color:#6e91b6;text-align:center;margin-top:9px}
+          </style>
+          </head>
+          <body>
+          <header><div class="brand">PXG <span style="color:#eaf8ff">JARVIS</span></div><div class="status">● SYSTEM READY</div></header>
+          <main>
+          <div class="core-wrap"><div class="core" id="core"><div class="ring"></div><div class="ring two"></div><div class="orb"></div></div><div class="tag" id="state">PERSONAL AI INTERFACE</div></div>
+          <section class="panel"><div class="panel-head">COMMUNICATION LOG</div><div class="messages" id="messages"><div class="msg">JARVIS: Good day. I am PXG JARVIS. Tap the microphone or type a command.</div></div>
+          <div class="inputrow"><input id="command" placeholder="Type a command…" autocomplete="off"><button style="flex:0 0 70px" onclick="sendText()">SEND</button></div></section>
+          <div class="controls"><button class="primary" onclick="startListening()">🎙 SPEAK</button><select id="voice" onchange="changeVoice()"><option value="female">Female voice</option><option value="male">Male voice</option></select></div>
+          <div class="small">BASIC COMMANDS WORK OFFLINE · SPEECH RECOGNITION DEPENDS ON DEVICE LANGUAGE SUPPORT</div>
+          </main>
+          <script>
+          const log=document.getElementById('messages'),core=document.getElementById('core'),state=document.getElementById('state');
+          function addMessage(s){let d=document.createElement('div');d.className='msg';d.textContent=s;log.appendChild(d);log.scrollTop=log.scrollHeight}
+          function startListening(){if(window.Jarvis){core.classList.add('listening');state.textContent='LISTENING…';Jarvis.listen();setTimeout(()=>{core.classList.remove('listening');state.textContent='PERSONAL AI INTERFACE'},9000)}}
+          function sendText(){let i=document.getElementById('command'),v=i.value.trim();if(!v)return;i.value='';if(window.Jarvis)Jarvis.send(v);else addMessage('You: '+v)}
+          function changeVoice(){if(window.Jarvis)Jarvis.setVoice(document.getElementById('voice').value)}
+          document.getElementById('command').addEventListener('keydown',e=>{if(e.key==='Enter')sendText()});
+          window.addMessage=addMessage;
+          </script>
+          </body></html>
+          PXGEOF
+      - name: Build
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PXG-JARVIS-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
