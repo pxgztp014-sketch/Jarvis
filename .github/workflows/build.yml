@@ -148,6 +148,7 @@ jobs:
           import android.speech.RecognizerIntent;
           import android.speech.SpeechRecognizer;
           import android.speech.tts.TextToSpeech;
+          import android.speech.tts.UtteranceProgressListener;
           import android.speech.tts.Voice;
           import android.view.KeyEvent;
           import android.webkit.JavascriptInterface;
@@ -192,6 +193,11 @@ jobs:
                   if (status == TextToSpeech.SUCCESS && tts != null) {
                       tts.setLanguage(Locale.US);
                       chooseVoice();
+                      tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                          @Override public void onStart(String utteranceId) {}
+                          @Override public void onDone(String utteranceId) { runOnUiThread(() -> scheduleRestart(500)); }
+                          @Override public void onError(String utteranceId) { runOnUiThread(() -> scheduleRestart(500)); }
+                      });
                   }
               }
 
@@ -217,12 +223,64 @@ jobs:
                   }
               }
 
+              private boolean auto = false;
+              private final Handler uiHandler = new Handler(Looper.getMainLooper());
+              private final Runnable restartTask = new Runnable() {
+                  @Override public void run() { if (auto) listen(); }
+              };
+
+              private void evalJs(final String js) {
+                  if (web != null) web.post(() -> web.evaluateJavascript(js, null));
+              }
+
+              private void scheduleRestart(long delay) {
+                  uiHandler.removeCallbacks(restartTask);
+                  if (auto) uiHandler.postDelayed(restartTask, delay);
+              }
+
+              private String errorText(int e) {
+                  switch (e) {
+                      case 1: return "network timeout";
+                      case 2: return "network problem";
+                      case 3: return "audio problem";
+                      case 4: return "server error";
+                      case 5: return "client error";
+                      case 6: return "no speech heard";
+                      case 7: return "didn't understand";
+                      case 8: return "recognizer busy";
+                      case 9: return "microphone permission missing";
+                      case 10: return "too many requests";
+                      case 11: return "server disconnected";
+                      case 12: return "language not supported";
+                      case 13: return "language not available offline";
+                      default: return "error " + e;
+                  }
+              }
+
+              private void setAuto(boolean on) {
+                  auto = on;
+                  uiHandler.removeCallbacks(restartTask);
+                  evalJs("window.setAutoUi(" + on + ")");
+                  if (on) {
+                      sendToPage("JARVIS: Hands-free is on. Say Jarvis, then your command.");
+                      listen();
+                  } else {
+                      if (recognizer != null) recognizer.cancel();
+                      evalJs("window.setListening(false)");
+                      sendToPage("JARVIS: Hands-free is off.");
+                  }
+              }
+
               private void listen() {
                   if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                      auto = false;
+                      evalJs("window.setAutoUi(false)");
                       sendToPage("JARVIS: Speech recognition is not available on this device.");
                       return;
                   }
                   if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      auto = false;
+                      evalJs("window.setAutoUi(false)");
                       requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_AUDIO);
                       sendToPage("JARVIS: Please allow microphone access, then tap the microphone again.");
                       return;
@@ -230,15 +288,41 @@ jobs:
                   if (recognizer != null) recognizer.destroy();
                   recognizer = SpeechRecognizer.createSpeechRecognizer(this);
                   recognizer.setRecognitionListener(new RecognitionListener() {
-                      @Override public void onReadyForSpeech(Bundle params) { sendToPage("Listening…"); }
+                      @Override public void onReadyForSpeech(Bundle params) { evalJs("window.setListening(true)"); }
                       @Override public void onBeginningOfSpeech() {}
                       @Override public void onRmsChanged(float rmsdB) {}
                       @Override public void onBufferReceived(byte[] buffer) {}
-                      @Override public void onEndOfSpeech() {}
-                      @Override public void onError(int error) { sendToPage("JARVIS: I didn't catch that. Tap the microphone and try again."); }
+                      @Override public void onEndOfSpeech() { evalJs("window.setListening(false)"); }
+                      @Override public void onError(int error) {
+                          evalJs("window.setListening(false)");
+                          if (error == 9) {
+                              auto = false;
+                              evalJs("window.setAutoUi(false)");
+                              sendToPage("JARVIS: Microphone permission is missing. Allow it in Settings, Apps, PXG JARVIS, Permissions.");
+                              return;
+                          }
+                          if (auto) {
+                              if (error != 6 && error != 7) sendToPage("JARVIS: (" + errorText(error) + ")");
+                              scheduleRestart(error == 8 || error == 5 ? 1500 : 700);
+                          } else {
+                              sendToPage("JARVIS: I didn't catch that (" + errorText(error) + "). Tap the microphone and try again.");
+                          }
+                      }
                       @Override public void onResults(Bundle results) {
                           ArrayList<String> matches = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                          if (matches != null && !matches.isEmpty()) handleCommand(matches.get(0));
+                          if (matches == null || matches.isEmpty()) { scheduleRestart(500); return; }
+                          String heard = matches.get(0);
+                          if (!auto) { handleCommand(heard); return; }
+                          Matcher w = Pattern.compile("(?i)^.*?\\b(jarvis|jarvas|jervis|travis)\\b[,.!? ]*").matcher(heard);
+                          if (!w.find()) { scheduleRestart(300); return; }
+                          String cmd = heard.substring(w.end()).trim();
+                          if (cmd.isEmpty()) {
+                              sendToPage("JARVIS: Yes?");
+                              speak("Yes?");
+                          } else {
+                              handleCommand(cmd);
+                          }
+                          scheduleRestart(8000);
                       }
                       @Override public void onPartialResults(Bundle partialResults) {}
                       @Override public void onEvent(int eventType, Bundle params) {}
@@ -659,6 +743,7 @@ jobs:
 
               private class JarvisBridge {
                   @JavascriptInterface public void listen() { runOnUiThread(() -> MainActivity.this.listen()); }
+                  @JavascriptInterface public void autoListen(boolean on) { runOnUiThread(() -> MainActivity.this.setAuto(on)); }
                   @JavascriptInterface public void send(String text) { runOnUiThread(() -> handleCommand(text)); }
                   @JavascriptInterface public void speak(String text) { runOnUiThread(() -> MainActivity.this.speak(text)); }
                   @JavascriptInterface public void setVoice(String voice) {
@@ -670,6 +755,16 @@ jobs:
                   super.onRequestPermissionsResult(requestCode, permissions, results);
                   if (requestCode == REQUEST_AUDIO && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED)
                       Toast.makeText(this, "Microphone permission granted", Toast.LENGTH_SHORT).show();
+              }
+
+              @Override protected void onStop() {
+                  if (auto) {
+                      auto = false;
+                      uiHandler.removeCallbacks(restartTask);
+                      if (recognizer != null) recognizer.cancel();
+                      evalJs("window.setAutoUi(false)");
+                  }
+                  super.onStop();
               }
 
               @Override public void onDestroy() {
@@ -788,7 +883,7 @@ jobs:
           .panel-head{font-size:10px;color:#68cfff;letter-spacing:2px;margin-bottom:9px}.messages{overflow:auto;flex:1;font-size:13px;line-height:1.5;color:#cce8ff}.msg{padding:5px 0;border-bottom:1px solid #ffffff0c;overflow-wrap:anywhere}
           .controls{width:100%;max-width:520px;display:flex;gap:10px;padding-top:13px}
           button,select{border:1px solid #48eaff66;background:#0a2541;color:#dffaff;border-radius:12px;padding:13px 12px;font-size:12px}
-          button{flex:1;letter-spacing:1px}button.primary{background:linear-gradient(120deg,#087fc5,#1643a1);border-color:#57eaff;box-shadow:0 0 18px #168bff55}
+          button{flex:1;letter-spacing:1px;font-size:11px}button.primary{background:linear-gradient(120deg,#087fc5,#1643a1);border-color:#57eaff;box-shadow:0 0 18px #168bff55}
           .inputrow{display:flex;gap:8px;margin-top:9px}.inputrow input{min-width:0;flex:1;background:#020b18;border:1px solid #1e5277;border-radius:10px;color:white;padding:12px;outline:none}
           .small{font-size:9px;color:#6e91b6;text-align:center;margin-top:9px}
           </style>
@@ -799,7 +894,7 @@ jobs:
           <div class="core-wrap"><div class="core" id="core"><div class="ring"></div><div class="ring two"></div><div class="orb"></div></div><div class="tag" id="state">PERSONAL AI INTERFACE</div></div>
           <section class="panel"><div class="panel-head">COMMUNICATION LOG</div><div class="messages" id="messages"><div class="msg">JARVIS: Good day. I am PXG JARVIS. Tap the microphone or type a command.</div></div>
           <div class="inputrow"><input id="command" placeholder="Type a command…" autocomplete="off"><button style="flex:0 0 70px" onclick="sendText()">SEND</button></div></section>
-          <div class="controls"><button class="primary" onclick="startListening()">🎙 SPEAK</button><select id="voice" onchange="changeVoice()"><option value="female">Female voice</option><option value="male">Male voice</option></select></div>
+          <div class="controls"><button class="primary" onclick="startListening()">🎙 SPEAK</button><button id="autoBtn" onclick="toggleAuto()">🎧 AUTO: OFF</button><select id="voice" onchange="changeVoice()"><option value="female">Female voice</option><option value="male">Male voice</option></select></div>
           <div class="small">BASIC COMMANDS WORK OFFLINE · SPEECH RECOGNITION DEPENDS ON DEVICE LANGUAGE SUPPORT</div>
           </main>
           <script>
@@ -809,6 +904,11 @@ jobs:
           function sendText(){let i=document.getElementById('command'),v=i.value.trim();if(!v)return;i.value='';if(window.Jarvis)Jarvis.send(v);else addMessage('You: '+v)}
           function changeVoice(){if(window.Jarvis)Jarvis.setVoice(document.getElementById('voice').value)}
           document.getElementById('command').addEventListener('keydown',e=>{if(e.key==='Enter')sendText()});
+          let autoOn=false;
+          function toggleAuto(){if(window.Jarvis){Jarvis.autoListen(!autoOn)}else{addMessage('JARVIS: Hands-free only works inside the app.')}}
+          function setAutoUi(on){autoOn=on;const b=document.getElementById('autoBtn');b.textContent='🎧 AUTO: '+(on?'ON':'OFF');b.classList.toggle('primary',on);state.textContent=on?'SAY "JARVIS..."':'PERSONAL AI INTERFACE'}
+          function setListening(on){core.classList.toggle('listening',on);state.textContent=on?'LISTENING…':(autoOn?'SAY "JARVIS..."':'PERSONAL AI INTERFACE')}
+          window.setAutoUi=setAutoUi;window.setListening=setListening;
           window.addMessage=addMessage;
           </script>
           </body></html>
