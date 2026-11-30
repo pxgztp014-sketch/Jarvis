@@ -66,6 +66,8 @@ jobs:
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
               <uses-permission android:name="android.permission.FLASHLIGHT" />
               <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+              <uses-permission android:name="android.permission.SET_WALLPAPER" />
+              <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
               <uses-feature android:name="android.hardware.microphone" android:required="false" />
               <queries>
                   <intent><action android:name="android.speech.RecognitionService" /></intent>
@@ -88,6 +90,19 @@ jobs:
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <activity
+                      android:name=".LauncherActivity"
+                      android:exported="true"
+                      android:label="PXG JARVIS Home"
+                      android:launchMode="singleTask"
+                      android:screenOrientation="portrait"
+                      android:stateNotNeeded="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.HOME" />
+                          <category android:name="android.intent.category.DEFAULT" />
                       </intent-filter>
                   </activity>
                   <service
@@ -559,6 +574,10 @@ jobs:
                       if (!site.contains(".")) site = site + ".com";
                       return go(new Intent(Intent.ACTION_VIEW, Uri.parse("https://" + site)), "Opening " + site + ".");
                   }
+                  if (q.contains("default launcher") || q.contains("change launcher") || q.contains("home app") || q.contains("set as home"))
+                      return go(new Intent(Settings.ACTION_HOME_SETTINGS), "Opening home app settings. Choose PXG JARVIS Home.");
+                  if (q.equals("open launcher") || q.equals("launcher") || q.contains("jarvis home"))
+                      return go(new Intent(this, LauncherActivity.class), "Opening JARVIS home.");
                   if (q.equals("go home") || q.equals("home screen") || q.equals("home")) return category(Intent.CATEGORY_HOME, "Going home.");
 
                   if (q.contains("take a photo") || q.contains("take a picture") || q.contains("selfie") || q.equals("open camera") || q.equals("camera"))
@@ -857,6 +876,180 @@ jobs:
               }
           }
           PXGEOF
+          cat > app/src/main/java/com/pzj/jarvis/LauncherActivity.java <<'PXGEOF'
+          package com.pzj.jarvis;
+
+          import android.app.Activity;
+          import android.app.WallpaperManager;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.graphics.Canvas;
+          import android.graphics.drawable.Drawable;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.MediaStore;
+          import android.provider.Settings;
+          import android.util.Base64;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.widget.Toast;
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Comparator;
+          import java.util.List;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          public class LauncherActivity extends Activity {
+              private WebView web;
+
+              @Override public void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  web = new WebView(this);
+                  web.setBackgroundColor(0xFF050B18);
+                  WebSettings settings = web.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setAllowFileAccess(false);
+                  web.setWebChromeClient(new WebChromeClient());
+                  web.addJavascriptInterface(new Bridge(), "Launcher");
+                  setContentView(web);
+                  web.loadUrl("file:///android_asset/launcher.html");
+              }
+
+              @Override protected void onResume() {
+                  super.onResume();
+                  if (web != null) web.evaluateJavascript("window.refreshApps&&window.refreshApps()", null);
+              }
+
+              @Override protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  if (web != null) web.evaluateJavascript("window.goHome&&window.goHome()", null);
+              }
+
+              @Override public void onBackPressed() {
+                  // A home screen does not close on Back.
+              }
+
+              @Override protected void onDestroy() {
+                  if (web != null) web.destroy();
+                  super.onDestroy();
+              }
+
+              private String iconToBase64(Drawable d) {
+                  try {
+                      Bitmap bm = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888);
+                      Canvas c = new Canvas(bm);
+                      d.setBounds(0, 0, 72, 72);
+                      d.draw(c);
+                      ByteArrayOutputStream out = new ByteArrayOutputStream();
+                      bm.compress(Bitmap.CompressFormat.PNG, 100, out);
+                      return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+                  } catch (Exception e) {
+                      return "";
+                  }
+              }
+
+              private void start(final Intent i) {
+                  runOnUiThread(() -> {
+                      try {
+                          i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                          startActivity(i);
+                      } catch (Exception e) {
+                          Toast.makeText(LauncherActivity.this, "Sorry, I couldn't open that.", Toast.LENGTH_SHORT).show();
+                      }
+                  });
+              }
+
+              private class Bridge {
+                  @JavascriptInterface public String getApps() {
+                      try {
+                          final PackageManager pm = getPackageManager();
+                          Intent main = new Intent(Intent.ACTION_MAIN);
+                          main.addCategory(Intent.CATEGORY_LAUNCHER);
+                          List<ResolveInfo> list = new ArrayList<>(pm.queryIntentActivities(main, 0));
+                          Collections.sort(list, new Comparator<ResolveInfo>() {
+                              @Override public int compare(ResolveInfo a, ResolveInfo b) {
+                                  return a.loadLabel(pm).toString().compareToIgnoreCase(b.loadLabel(pm).toString());
+                              }
+                          });
+                          JSONArray arr = new JSONArray();
+                          for (ResolveInfo r : list) {
+                              JSONObject o = new JSONObject();
+                              o.put("label", r.loadLabel(pm).toString());
+                              o.put("pkg", r.activityInfo.packageName);
+                              o.put("icon", iconToBase64(r.loadIcon(pm)));
+                              arr.put(o);
+                          }
+                          return arr.toString();
+                      } catch (Exception e) {
+                          return "[]";
+                      }
+                  }
+
+                  @JavascriptInterface public void launch(String pkg) {
+                      Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+                      if (i != null) start(i);
+                  }
+
+                  @JavascriptInterface public void appInfo(String pkg) {
+                      start(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg)));
+                  }
+
+                  @JavascriptInterface public void uninstall(String pkg) {
+                      start(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + pkg)));
+                  }
+
+                  @JavascriptInterface public void openAssistant() {
+                      start(new Intent(LauncherActivity.this, MainActivity.class));
+                  }
+
+                  @JavascriptInterface public void dial() { start(new Intent(Intent.ACTION_DIAL)); }
+
+                  @JavascriptInterface public void camera() { start(new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)); }
+
+                  @JavascriptInterface public void settings() { start(new Intent(Settings.ACTION_SETTINGS)); }
+
+                  @JavascriptInterface public void homeSettings() { start(new Intent(Settings.ACTION_HOME_SETTINGS)); }
+
+                  @JavascriptInterface public String battery() {
+                      Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                      if (b == null) return "0,0";
+                      int level = b.getIntExtra("level", 0);
+                      int status = b.getIntExtra("status", -1);
+                      boolean charging = status == 2 || status == 5;
+                      return level + "," + (charging ? "1" : "0");
+                  }
+
+                  @JavascriptInterface public void setWallpaper() {
+                      new Thread(new Runnable() {
+                          @Override public void run() {
+                              String msg;
+                              try {
+                                  InputStream is = getAssets().open("bg.jpg");
+                                  Bitmap bm = BitmapFactory.decodeStream(is);
+                                  is.close();
+                                  WallpaperManager.getInstance(LauncherActivity.this).setBitmap(bm);
+                                  msg = "Wallpaper set.";
+                              } catch (Exception e) {
+                                  msg = "I couldn't set the wallpaper.";
+                              }
+                              final String shown = msg;
+                              runOnUiThread(() -> Toast.makeText(LauncherActivity.this, shown, Toast.LENGTH_SHORT).show());
+                          }
+                      }).start();
+                  }
+              }
+          }
+          PXGEOF
           cat > app/src/main/assets/index.html <<'PXGEOF'
           <!DOCTYPE html>
           <html lang="en">
@@ -898,6 +1091,7 @@ jobs:
           <div class="small">BASIC COMMANDS WORK OFFLINE · SPEECH RECOGNITION DEPENDS ON DEVICE LANGUAGE SUPPORT</div>
           </main>
           <script>
+          try{const t=localStorage.getItem('theme');const m={cyan:'#48eaff',violet:'#b388ff',sunset:'#ff4fd8',matrix:'#39ff88',crimson:'#ff5a5a',pixel:'#ffd23f'};if(t&&m[t])document.documentElement.style.setProperty('--cyan',m[t])}catch(e){}
           const log=document.getElementById('messages'),core=document.getElementById('core'),state=document.getElementById('state');
           function addMessage(s){let d=document.createElement('div');d.className='msg';d.textContent=s;log.appendChild(d);log.scrollTop=log.scrollHeight}
           function startListening(){if(window.Jarvis){core.classList.add('listening');state.textContent='LISTENING…';Jarvis.listen();setTimeout(()=>{core.classList.remove('listening');state.textContent='PERSONAL AI INTERFACE'},9000)}}
@@ -912,6 +1106,140 @@ jobs:
           window.addMessage=addMessage;
           </script>
           </body></html>
+          PXGEOF
+          cat > app/src/main/assets/launcher.html <<'PXGEOF'
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+          <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+          <title>PXG JARVIS Home</title>
+          <style>
+          body{--acc:#48eaff;--acc2:#167cff;--bg1:#10264b;--bg2:#030711;--rad:16px;--font:Arial,sans-serif}
+          body[data-theme=violet]{--acc:#b388ff;--acc2:#6a3df0;--bg1:#2a1160;--bg2:#06030f}
+          body[data-theme=sunset]{--acc:#ff4fd8;--acc2:#ff9e3d;--bg1:#4a0f5e;--bg2:#0d0221}
+          body[data-theme=matrix]{--acc:#39ff88;--acc2:#0a9d4f;--bg1:#06301a;--bg2:#010a05}
+          body[data-theme=crimson]{--acc:#ff5a5a;--acc2:#b3122b;--bg1:#3b0a12;--bg2:#0a0204}
+          body[data-theme=pixel]{--acc:#ffd23f;--acc2:#ff6b35;--bg1:#12305f;--bg2:#050b1a;--rad:0;--font:'Courier New',monospace}
+          *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+          html,body{height:100%;margin:0}
+          body{background:radial-gradient(ellipse at 50% 25%,var(--bg1),var(--bg2) 70%);color:#eaf8ff;font-family:var(--font);overflow:hidden}
+          body[data-theme=sunset]::after{content:"";position:fixed;left:0;right:0;bottom:0;height:34%;background:linear-gradient(transparent,#ff4fd822),repeating-linear-gradient(90deg,#ff4fd855 0 1px,transparent 1px 40px),repeating-linear-gradient(0deg,#ff4fd855 0 1px,transparent 1px 40px);pointer-events:none;z-index:0}
+          #bg{position:fixed;inset:0;background:url(bg.jpg) center/cover;opacity:.4;display:none;z-index:0}
+          .wrap{position:relative;z-index:1;height:100%;display:flex;flex-direction:column;padding:14px 16px 10px}
+          .top{text-align:center}
+          #clock{font-size:52px;font-weight:700;letter-spacing:2px;color:var(--acc);text-shadow:0 0 18px var(--acc)}
+          #date{font-size:12px;letter-spacing:2px;color:#cfe8ff;margin-top:2px}
+          #bat{font-size:11px;letter-spacing:1.5px;color:#9fe9c8;margin-top:5px}
+          .core-wrap{display:grid;place-items:center;height:150px;position:relative;margin:2px 0}
+          .core{width:120px;height:120px;border-radius:50%;position:relative;display:grid;place-items:center;filter:drop-shadow(0 0 14px var(--acc))}
+          .core:before,.core:after{content:"";position:absolute;border:1px solid var(--acc);border-radius:50%;inset:0;opacity:.8}
+          .core:before{transform:scaleX(.48) rotate(45deg);animation:spin 8s linear infinite}
+          .core:after{transform:scaleX(.48) rotate(-45deg);animation:spin 8s linear infinite reverse}
+          .ring{position:absolute;inset:9px;border:2px solid var(--acc2);border-left-color:transparent;border-right-color:transparent;border-radius:50%;animation:rot 5s linear infinite}
+          .ring.two{inset:19px;border-color:var(--acc);border-top-color:transparent;animation-duration:3s;animation-direction:reverse}
+          .orb{width:58px;height:58px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff,var(--acc) 18%,var(--acc2) 55%,#04162e 90%);box-shadow:0 0 22px var(--acc)}
+          @keyframes spin{to{transform:rotate(405deg) scaleX(.48)}}
+          @keyframes rot{to{transform:rotate(360deg)}}
+          .tag{position:absolute;bottom:0;font-size:9px;letter-spacing:3px;color:var(--acc);opacity:.8}
+          #q{width:100%;background:#020b18cc;border:1px solid var(--acc);border-radius:var(--rad);color:#fff;padding:11px 14px;font-size:13px;outline:none;font-family:var(--font)}
+          #grid{flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(4,1fr);gap:14px 6px;padding:14px 0;align-content:start}
+          .app{display:flex;flex-direction:column;align-items:center;gap:5px;min-width:0}
+          .app img{width:46px;height:46px}
+          .app span{font-size:10px;text-align:center;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#dff4ff}
+          .dock{display:flex;gap:8px;padding-top:8px;border-top:1px solid #ffffff1f}
+          .dock button{flex:1;background:#0a2541aa;border:1px solid var(--acc);color:#eaf8ff;border-radius:var(--rad);padding:11px 4px;font-size:11px;font-family:var(--font)}
+          .sheet{position:fixed;left:0;right:0;bottom:0;z-index:5;background:#060f1cf2;border-top:1px solid var(--acc);border-radius:var(--rad) var(--rad) 0 0;padding:16px;display:none;max-height:75%;overflow:auto}
+          .sheet h3{margin:0 0 10px;font-size:12px;letter-spacing:3px;color:var(--acc)}
+          .chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+          .chip,.btn{background:#0a2541;border:1px solid #ffffff33;color:#eaf8ff;border-radius:var(--rad);padding:10px 12px;font-size:12px;font-family:var(--font)}
+          .chip.sel{border-color:var(--acc);box-shadow:0 0 10px var(--acc);color:var(--acc)}
+          .btn{display:block;width:100%;margin-bottom:8px;text-align:left}
+          </style>
+          </head>
+          <body data-theme="cyan">
+          <div id="bg"></div>
+          <div class="wrap">
+            <div class="top"><div id="clock">00:00</div><div id="date"></div><div id="bat"></div></div>
+            <div class="core-wrap" onclick="openAssistant()"><div class="core"><div class="ring"></div><div class="ring two"></div><div class="orb"></div></div><div class="tag">TAP TO TALK TO JARVIS</div></div>
+            <input id="q" placeholder="Search apps…" autocomplete="off">
+            <div id="grid"></div>
+            <div class="dock">
+              <button onclick="openAssistant()">🎙 JARVIS</button>
+              <button onclick="call('dial')">📞 PHONE</button>
+              <button onclick="call('camera')">📷 CAMERA</button>
+              <button onclick="openSheet('themes')">🎨 STYLE</button>
+            </div>
+          </div>
+
+          <div class="sheet" id="themes">
+            <h3>THEMES</h3>
+            <div class="chips" id="chips"></div>
+            <button class="btn" id="bgBtn" onclick="toggleBg()">🖼 Image background: OFF</button>
+            <button class="btn" onclick="call('setWallpaper')">📱 Set picture as phone wallpaper</button>
+            <button class="btn" onclick="call('homeSettings')">🏠 Make PXG JARVIS my home screen</button>
+            <button class="btn" onclick="call('settings')">⚙ Android settings</button>
+            <button class="btn" onclick="closeSheets()">Close</button>
+          </div>
+          <div class="sheet" id="menu">
+            <h3 id="menuTitle">APP</h3>
+            <button class="btn" onclick="menuAct('appInfo')">ℹ App info</button>
+            <button class="btn" onclick="menuAct('uninstall')">🗑 Uninstall</button>
+            <button class="btn" onclick="closeSheets()">Cancel</button>
+          </div>
+
+          <script>
+          const $=id=>document.getElementById(id);
+          function call(n,a){ if(window.Launcher&&Launcher[n]){ try{ a===undefined?Launcher[n]():Launcher[n](a);}catch(e){} } closeSheets(); }
+          function openAssistant(){ call('openAssistant'); }
+          let apps=[], menuApp=null;
+          const THEMES=[['cyan','Cyan Core'],['violet','Violet Pulse'],['sunset','Neon Sunset'],['matrix','Matrix Green'],['crimson','Crimson Ops'],['pixel','Pixel Retro']];
+
+          function render(){
+            const f=$('q').value.trim().toLowerCase(), g=$('grid'); g.innerHTML='';
+            apps.filter(a=>a.label.toLowerCase().includes(f)).forEach(a=>{
+              const d=document.createElement('div'); d.className='app';
+              const img=document.createElement('img'); img.src='data:image/png;base64,'+a.icon;
+              const s=document.createElement('span'); s.textContent=a.label;
+              d.appendChild(img); d.appendChild(s);
+              let t=null,long=false;
+              d.addEventListener('touchstart',()=>{long=false;t=setTimeout(()=>{long=true;showMenu(a)},550)},{passive:true});
+              d.addEventListener('touchend',()=>clearTimeout(t));
+              d.addEventListener('touchmove',()=>clearTimeout(t),{passive:true});
+              d.addEventListener('click',()=>{ if(long){long=false;return;} call('launch',a.pkg); });
+              g.appendChild(d);
+            });
+          }
+          function loadApps(){
+            if(!window.Launcher){ apps=[]; render(); return; }
+            try{ apps=JSON.parse(Launcher.getApps()); }catch(e){ apps=[]; }
+            render();
+          }
+          function showMenu(a){ menuApp=a; $('menuTitle').textContent=a.label.toUpperCase(); closeSheets(); $('menu').style.display='block'; }
+          function menuAct(n){ if(menuApp) call(n,menuApp.pkg); }
+          function openSheet(id){ closeSheets(); $(id).style.display='block'; }
+          function closeSheets(){ $('themes').style.display='none'; $('menu').style.display='none'; }
+
+          function markSel(){ const cur=document.body.dataset.theme; document.querySelectorAll('.chip').forEach(c=>c.classList.toggle('sel',c.dataset.id===cur)); }
+          function setTheme(id){ document.body.dataset.theme=id; try{localStorage.setItem('theme',id)}catch(e){} markSel(); }
+          function setBg(on){ $('bg').style.display=on?'block':'none'; $('bgBtn').textContent='🖼 Image background: '+(on?'ON':'OFF'); try{localStorage.setItem('bg',on?'1':'0')}catch(e){} }
+          function toggleBg(){ setBg($('bg').style.display!=='block'); }
+
+          THEMES.forEach(t=>{ const b=document.createElement('button'); b.className='chip'; b.dataset.id=t[0]; b.textContent=t[1]; b.onclick=()=>setTheme(t[0]); $('chips').appendChild(b); });
+          try{ const t=localStorage.getItem('theme'); if(t) document.body.dataset.theme=t; setBg(localStorage.getItem('bg')==='1'); }catch(e){ setBg(false); }
+          markSel();
+
+          function tick(){ const n=new Date(); $('clock').textContent=n.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}); $('date').textContent=n.toLocaleDateString([], {weekday:'long',day:'numeric',month:'long'}).toUpperCase(); }
+          function bat(){ if(window.Launcher){ try{ const p=Launcher.battery().split(','); $('bat').textContent='🔋 '+p[0]+'%'+(p[1]==='1'?'  ⚡ CHARGING':''); }catch(e){} } }
+          tick(); bat(); setInterval(tick,1000); setInterval(bat,30000);
+
+          $('q').addEventListener('input',render);
+          $('q').addEventListener('keydown',e=>{ if(e.key==='Enter'){ const f=$('q').value.trim().toLowerCase(); const a=apps.find(x=>x.label.toLowerCase().includes(f)); if(a){ $('q').value=''; render(); call('launch',a.pkg); } } });
+          window.refreshApps=loadApps;
+          window.goHome=function(){ $('q').value=''; closeSheets(); render(); $('grid').scrollTop=0; };
+          setTimeout(loadApps,60);
+          </script>
+          </body>
+          </html>
           PXGEOF
           base64 -d > app/src/main/assets/logo.png <<'PXGEOF'
           iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAMAAABlApw1AAABIFBMVEUpXtlUpfdg1/yZ4PwgVqoD
@@ -1158,71 +1486,4 @@ jobs:
           TRYn7j6AMKgAzNfpHax4+fjFm6+360S/2npIBr/cNXm6HPSL2P4kNtlkIVMybq20O0dcC8FhVwoC
           0NU5AOTEg17tYTcuKI0UETVfyYvMRzOlLpn6MvtM5jSyOa8IwLi1KXYATLScSClasl3EPJ5EALSb
           1uxu1f35UfvpRw1T35z/hFM80C2o63IAbAegCCcuk2KyhbZqFL2XWfYZvX16Ojk0HIAUIH11EkIP
-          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
-          eR7yo1oAAAAASUVORK5CYII=
-          PXGEOF
-          cp app/src/main/assets/logo.png app/src/main/res/drawable-nodpi/ic_launcher.png
-      - name: Build
-        run: gradle assembleDebug
-      - uses: actions/upload-artifact@v4
-        with:
-          name: PXG-JARVIS-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-      - name: Publish APK to Releases
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: apk-${{ github.run_number }}
-          name: PXG JARVIS APK ${{ github.run_number }}
-          files: app/build/outputs/apk/debug/app-debug.apk
+          wZAL
