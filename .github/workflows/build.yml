@@ -8,6 +8,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -1463,4 +1464,4 @@ jobs:
           function styleIcon(a,img){
             const raw='data:image/png;base64,'+a.icon, st=cfg.iconStyle;
             if(st==='system'){ img.src=raw; return; }
-            const key=[a.pkg,st,cfg.a
+   
