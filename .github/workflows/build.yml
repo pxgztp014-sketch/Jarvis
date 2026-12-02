@@ -1,12 +1,265 @@
-# PXG JARVIS Android project
+package com.pzj.jarvis;
 
-Java/WebView assistant shell with a holographic-style UI, microphone input, selectable system TTS voice, and basic local commands.
+import android.accessibilityservice.AccessibilityService;
+import android.app.Activity;
+import android.app.WallpaperManager;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.MediaStore;
+import android.provider.Settings;
+import android.util.Base64;
+import android.view.View;
+import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.widget.Toast;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
-- App label: PXG JARVIS | ID: `com.pzj.jarvis` | Min Android 6.0 (API 23) | Compile SDK 35
-- Commands: hello / who are you, time, date, battery, open settings, help
+public class LauncherActivity extends Activity {
+    private WebView web;
+    private ValueCallback<Uri[]> filePathCallback;
+    private static final int REQ_PICK = 9;
 
-## Build
-Open the folder in Android Studio (it will sync Gradle and offer to create the wrapper), or run `gradle assembleDebug` with Gradle 8.9+ and JDK 17.
-APK output: `app/build/outputs/apk/debug/app-debug.apk`
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        web = new WebView(this);
+        web.setBackgroundColor(0xFF050B18);
+        WebSettings settings = web.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView w, ValueCallback<Uri[]> cb, FileChooserParams params) {
+                if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+                filePathCallback = cb;
+                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("image/*");
+                try {
+                    startActivityForResult(Intent.createChooser(i, "Choose an image"), REQ_PICK);
+                } catch (Exception e) {
+                    filePathCallback = null;
+                    return false;
+                }
+                return true;
+            }
+        });
+        web.addJavascriptInterface(new Bridge(), "Launcher");
+        setContentView(web);
+        web.loadUrl("file:///android_asset/launcher.html");
+    }
 
-Speech recognition uses Android's installed recognizer; offline use depends on downloaded language packs. Voice selection uses locally installed TTS voices when available.
+    @Override protected void onResume() {
+        super.onResume();
+        if (web != null) web.evaluateJavascript("window.refreshApps&&window.refreshApps();window.applyStatus&&window.applyStatus()", null);
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (web != null) web.evaluateJavascript("window.goHome&&window.goHome()", null);
+    }
+
+    @Override public void onBackPressed() {
+        if (web != null) web.evaluateJavascript("window.onBack&&window.onBack()", null);
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == REQ_PICK && filePathCallback != null) {
+            Uri[] r = null;
+            if (res == RESULT_OK && data != null && data.getData() != null) r = new Uri[]{data.getData()};
+            filePathCallback.onReceiveValue(r);
+            filePathCallback = null;
+        }
+    }
+
+    @Override protected void onDestroy() {
+        if (web != null) web.destroy();
+        super.onDestroy();
+    }
+
+    private String iconToBase64(Drawable d, int px) {
+        try {
+            Bitmap bm = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(bm);
+            d.setBounds(0, 0, px, px);
+            d.draw(c);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            bm.compress(Bitmap.CompressFormat.PNG, 100, out);
+            return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private void start(final Intent i) { start(i, null); }
+
+    private void start(final Intent i, final String fx) {
+        runOnUiThread(() -> {
+            try {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                if ("none".equals(fx)) overridePendingTransition(0, 0);
+                else if ("fade".equals(fx)) overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+                else if ("zoom".equals(fx)) overridePendingTransition(R.anim.zoom_in, android.R.anim.fade_out);
+                else if ("slide".equals(fx)) overridePendingTransition(R.anim.slide_up, R.anim.hold);
+            } catch (Exception e) {
+                Toast.makeText(LauncherActivity.this, "Sorry, I couldn't open that.", Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private class Bridge {
+        @JavascriptInterface public String getApps() {
+            try {
+                final PackageManager pm = getPackageManager();
+                Intent main = new Intent(Intent.ACTION_MAIN);
+                main.addCategory(Intent.CATEGORY_LAUNCHER);
+                List<ResolveInfo> list = new ArrayList<>(pm.queryIntentActivities(main, 0));
+                Collections.sort(list, new Comparator<ResolveInfo>() {
+                    @Override public int compare(ResolveInfo a, ResolveInfo b) {
+                        return a.loadLabel(pm).toString().compareToIgnoreCase(b.loadLabel(pm).toString());
+                    }
+                });
+                JSONArray arr = new JSONArray();
+                for (ResolveInfo r : list) {
+                    JSONObject o = new JSONObject();
+                    o.put("label", r.loadLabel(pm).toString());
+                    o.put("pkg", r.activityInfo.packageName);
+                    arr.put(o);
+                }
+                return arr.toString();
+            } catch (Exception e) {
+                return "[]";
+            }
+        }
+
+        @JavascriptInterface public void weather(final String city) {
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    String msg;
+                    try { msg = Weather.summary(city); }
+                    catch (Exception e) { msg = "Weather needs internet"; }
+                    final String out = JSONObject.quote(msg);
+                    runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.onWeather && window.onWeather(" + out + ")", null); });
+                }
+            }).start();
+        }
+
+        @JavascriptInterface public String icon(String pkg) {
+            try {
+                return iconToBase64(getPackageManager().getApplicationIcon(pkg), 48);
+            } catch (Exception e) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface public void launch(String pkg, String fx) {
+            Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+            if (i != null) start(i, fx);
+        }
+
+        @JavascriptInterface public void appInfo(String pkg) {
+            start(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg)));
+        }
+
+        @JavascriptInterface public void uninstall(String pkg) {
+            start(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + pkg)));
+        }
+
+        @JavascriptInterface public void openAssistant() {
+            start(new Intent(LauncherActivity.this, MainActivity.class));
+        }
+
+        @JavascriptInterface public void setStatusBar(final String mode) {
+            runOnUiThread(() -> {
+                View d = getWindow().getDecorView();
+                if ("system".equals(mode)) d.setSystemUiVisibility(0);
+                else d.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+            });
+        }
+
+        @JavascriptInterface public void lockScreen() {
+            runOnUiThread(() -> {
+                JarvisAccessibilityService svc = JarvisAccessibilityService.instance;
+                if (svc != null && Build.VERSION.SDK_INT >= 28) {
+                    svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN);
+                } else {
+                    Toast.makeText(LauncherActivity.this, "Turn on PXG JARVIS control in Accessibility settings (needs Android 9 or newer).", Toast.LENGTH_LONG).show();
+                }
+            });
+        }
+
+        @JavascriptInterface public void dial() { start(new Intent(Intent.ACTION_DIAL)); }
+
+        @JavascriptInterface public void camera() { start(new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)); }
+
+        @JavascriptInterface public void settings() { start(new Intent(Settings.ACTION_SETTINGS)); }
+
+        @JavascriptInterface public void homeSettings() { start(new Intent(Settings.ACTION_HOME_SETTINGS)); }
+
+        @JavascriptInterface public String battery() {
+            Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (b == null) return "0,0";
+            int level = b.getIntExtra("level", 0);
+            int status = b.getIntExtra("status", -1);
+            boolean charging = status == 2 || status == 5;
+            return level + "," + (charging ? "1" : "0");
+        }
+
+        @JavascriptInterface public void setWallpaperData(final String b64) {
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    String msg;
+                    try {
+                        byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
+                        Bitmap bm = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                        WallpaperManager.getInstance(LauncherActivity.this).setBitmap(bm);
+                        msg = "Wallpaper set.";
+                    } catch (Exception e) {
+                        msg = "I couldn't set the wallpaper.";
+                    }
+                    final String shown = msg;
+                    runOnUiThread(() -> Toast.makeText(LauncherActivity.this, shown, Toast.LENGTH_SHORT).show());
+                }
+            }).start();
+        }
+
+        @JavascriptInterface public void setWallpaper() {
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    String msg;
+                    try {
+                        InputStream is = getAssets().open("bg.jpg");
+                        Bitmap bm = BitmapFactory.decodeStream(is);
+                        is.close();
+                        WallpaperManager.getInstance(LauncherActivity.this).setBitmap(bm);
+                        msg = "Wallpaper set.";
+                    } catch (Exception e) {
+                        msg = "I couldn't set the wallpaper.";
+                    }
+                    final String shown = msg;
+                    runOnUiThread(() -> Toast.makeText(LauncherActivity.this, shown, Toast.LENGTH_SHORT).show());
+                }
+            }).start();
+        }
+    }
+}
