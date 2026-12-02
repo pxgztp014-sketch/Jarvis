@@ -1,53 +1,12 @@
-name: Validate themes
+# PXG JARVIS Android project
 
-on:
-  push:
-    paths:
-      - "themes/**"
-      - ".github/workflows/themes.yml"
-  pull_request:
-    paths:
-      - "themes/**"
-  workflow_dispatch:
+Java/WebView assistant shell with a holographic-style UI, microphone input, selectable system TTS voice, and basic local commands.
 
-jobs:
-  validate:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+- App label: PXG JARVIS | ID: `com.pzj.jarvis` | Min Android 6.0 (API 23) | Compile SDK 35
+- Commands: hello / who are you, time, date, battery, open settings, help
 
-      - name: Check every theme is valid JSON with required fields
-        run: |
-          set -e
-          shopt -s nullglob
-          files=(themes/*.json)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "No theme files found in themes/"
-            exit 1
-          fi
-          for f in "${files[@]}"; do
-            echo "Checking $f"
-            jq -e '
-              .name and .category and .isFree != null and
-              .colors.background and .colors.accent and .colors.text
-            ' "$f" > /dev/null || { echo "::error file=$f::Missing required fields"; exit 1; }
-          done
+## Build
+Open the folder in Android Studio (it will sync Gradle and offer to create the wrapper), or run `gradle assembleDebug` with Gradle 8.9+ and JDK 17.
+APK output: `app/build/outputs/apk/debug/app-debug.apk`
 
-      - name: Check for duplicate theme names
-        run: |
-          dupes=$(jq -r '.name' themes/*.json | sort | uniq -d)
-          if [ -n "$dupes" ]; then
-            echo "::error::Duplicate theme names: $dupes"
-            exit 1
-          fi
-
-      - name: Build combined themes index
-        run: jq -s '.' themes/*.json > themes-index.json
-
-      - name: Upload index
-        uses: actions/upload-artifact@v4
-        with:
-          name: themes-index
-          path: themes-index.json
-
+Speech recognition uses Android's installed recognizer; offline use depends on downloaded language packs. Voice selection uses locally installed TTS voices when available.
