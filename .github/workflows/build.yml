@@ -1,6 +1,17 @@
 cd PATH_TO_YOUR_REPO
 git pull
-unzip -o ~/Downloads/project.zip -d .
-git add -A
-git commit -m "Build 21"
-git push
+
+# v16
+unzip -o "project.zip_5.zip" -d . && git add -A && git commit -m "v16" && git push
+
+# v17
+unzip -o "project.zip_6.zip" -d . && git add -A && git commit -m "v17" && git push
+
+# v18
+unzip -o "project.zip_7.zip" -d . && git add -A && git commit -m "v18" && git push
+
+# v19
+unzip -o "project.zip_8.zip" -d . && git add -A && git commit -m "v19" && git push
+
+# v20
+unzip -o "project.zip_9.zip" -d . && git add -A && git commit -m "v20" && git push
