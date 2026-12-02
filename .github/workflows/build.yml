@@ -1,17 +1,53 @@
-cd PATH_TO_YOUR_REPO
-git pull
+name: Validate themes
 
-# v16
-unzip -o "project.zip_5.zip" -d . && git add -A && git commit -m "v16" && git push
+on:
+  push:
+    paths:
+      - "themes/**"
+      - ".github/workflows/themes.yml"
+  pull_request:
+    paths:
+      - "themes/**"
+  workflow_dispatch:
 
-# v17
-unzip -o "project.zip_6.zip" -d . && git add -A && git commit -m "v17" && git push
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-# v18
-unzip -o "project.zip_7.zip" -d . && git add -A && git commit -m "v18" && git push
+      - name: Check every theme is valid JSON with required fields
+        run: |
+          set -e
+          shopt -s nullglob
+          files=(themes/*.json)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No theme files found in themes/"
+            exit 1
+          fi
+          for f in "${files[@]}"; do
+            echo "Checking $f"
+            jq -e '
+              .name and .category and .isFree != null and
+              .colors.background and .colors.accent and .colors.text
+            ' "$f" > /dev/null || { echo "::error file=$f::Missing required fields"; exit 1; }
+          done
 
-# v19
-unzip -o "project.zip_8.zip" -d . && git add -A && git commit -m "v19" && git push
+      - name: Check for duplicate theme names
+        run: |
+          dupes=$(jq -r '.name' themes/*.json | sort | uniq -d)
+          if [ -n "$dupes" ]; then
+            echo "::error::Duplicate theme names: $dupes"
+            exit 1
+          fi
 
-# v20
-unzip -o "project.zip_9.zip" -d . && git add -A && git commit -m "v20" && git push
+      - name: Build combined themes index
+        run: jq -s '.' themes/*.json > themes-index.json
+
+      - name: Upload index
+        uses: actions/upload-artifact@v4
+        with:
+          name: themes-index
+          path: themes-index.json
+
